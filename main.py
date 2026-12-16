@@ -86,10 +86,10 @@ async def upload_document(file: UploadFile = File(...)):
             "status": "success",
             "characters": len(text),
             "word_count": len(text.split()),
-            "preview": text[:500],
+            
             "total_chunks": len(chunks),
             "document_id": document_id,
-            "chunks": chunks,
+            
             "session_token": session_token
         }
 
@@ -104,10 +104,9 @@ async def upload_document(file: UploadFile = File(...)):
 
     except Exception:
         logger.exception("Document processing failed")
-
-    raise HTTPException(
-        status_code=500,
-        detail="Unable to process the document."
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to process the document."
     )
 
 class ChatMessage(BaseModel):
