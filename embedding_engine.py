@@ -1,11 +1,20 @@
+from fastembed import TextEmbedding
 
-from sentence_transformers import SentenceTransformer
+model = TextEmbedding(
+    model_name="sentence-transformers/all-MiniLM-L6-v2",
+    threads=1
+)
 
-model = SentenceTransformer("all-MiniLM-L6-v2")
+
+def generate_embeddings(texts):
+    if isinstance(texts, str):
+        texts = [texts]
+
+    return [
+        embedding.tolist()
+        for embedding in model.embed(texts)
+    ]
 
 
-def generate_embeddings(chunks):
-    return model.encode(
-        chunks,
-        normalize_embeddings=True
-    ).tolist()
+def generate_embedding(text):
+    return generate_embeddings([text])[0]
