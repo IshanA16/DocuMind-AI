@@ -1,21 +1,25 @@
+
 from security import generate_session_token, hash_session_token
-from vector_store import verify_document_access
-from fastapi import FastAPI, UploadFile, File, HTTPException
-from pydantic import BaseModel, Field
-from typing import Literal
-from document_processor import extract_text
-from text_chunker import chunk_text
 from vector_store import (
+    verify_document_access,
     store_chunks,
     search_documents,
     get_document_chunks
 )
-import traceback
+from fastapi import FastAPI, UploadFile, File, HTTPException, Request
+from pydantic import BaseModel, Field
+from typing import Literal
+from document_processor import extract_text
+from text_chunker import chunk_text
 from llm_engine import generate_answer
 from fastapi.middleware.cors import CORSMiddleware
 from query_rewritter import rewrite_query
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
 import logging
 import os
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("documind")
@@ -26,10 +30,22 @@ app = FastAPI(
     description="AI-powered Document Intelligence Platform",
     version="1.0.0"
 )
+
+
 allowed_origins = os.getenv(
     "ALLOWED_ORIGINS",
     "http://localhost:5173"
 ).split(",")
+
+
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+
+app.add_exception_handler(
+    RateLimitExceeded,
+    _rate_limit_exceeded_handler
+)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -58,11 +74,18 @@ def health_check():
 
 
 @app.post("/upload")
-async def upload_document(file: UploadFile = File(...)):
+@limiter.limit("5/minute")
+async def upload_document(
+    request: Request,
+    file: UploadFile = File(...)
+):
     content = await file.read(10 * 1024 * 1024 + 1)
 
     if len(content) > 10 * 1024 * 1024:
-        raise HTTPException(413, "Maximum file size is 10 MB")
+        raise HTTPException(
+            status_code=413,
+            detail="Maximum file size is 10 MB"
+        )
 
     try:
         text = extract_text(content, file.filename or "")
@@ -71,14 +94,20 @@ async def upload_document(file: UploadFile = File(...)):
             raise ValueError("No readable text found")
 
         chunks = chunk_text(text)
-        session_token = generate_session_token()
 
+        if len(chunks) > 500:
+            raise HTTPException(
+                status_code=400,
+                detail="Document exceeds the maximum allowed chunks."
+            )
+
+        session_token = generate_session_token()
         token_hash = hash_session_token(session_token)
 
         document_id = store_chunks(
-        chunks,
-        file.filename,
-        token_hash
+            chunks,
+            file.filename,
+            token_hash
         )
 
         return {
@@ -86,10 +115,8 @@ async def upload_document(file: UploadFile = File(...)):
             "status": "success",
             "characters": len(text),
             "word_count": len(text.split()),
-            
             "total_chunks": len(chunks),
             "document_id": document_id,
-            
             "session_token": session_token
         }
 
@@ -98,20 +125,21 @@ async def upload_document(file: UploadFile = File(...)):
 
     except ValueError:
         raise HTTPException(
-        status_code=400,
-        detail="Invalid or unsupported document."
-    )
+            status_code=400,
+            detail="Invalid or unsupported document."
+        )
 
     except Exception:
         logger.exception("Document processing failed")
         raise HTTPException(
             status_code=500,
             detail="Unable to process the document."
-    )
+        )
+
 
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
-    content: str
+    content: str = Field(max_length=8000)
 
 
 class SearchRequest(BaseModel):
@@ -125,32 +153,36 @@ class SearchRequest(BaseModel):
 
 
 @app.post("/search")
-def search(request: SearchRequest):
+@limiter.limit("15/minute")
+async def search(request: Request, payload: SearchRequest):
+
     if not verify_document_access(
-        request.document_id,
-        request.session_token
+        payload.document_id,
+        payload.session_token
     ):
         raise HTTPException(
             status_code=403,
             detail="Access denied."
         )
+
     results = search_documents(
-        request.query,
-        request.document_id
+        payload.query,
+        payload.document_id
     )
 
     return {
-        "query": request.query,
+        "query": payload.query,
         "results": results
     }
 
 
-
 @app.post("/ask")
-def ask(request: SearchRequest):
+@limiter.limit("10/minute")
+async def ask(request: Request, payload: SearchRequest):
+
     if not verify_document_access(
-        request.document_id,
-        request.session_token
+        payload.document_id,
+        payload.session_token
     ):
         raise HTTPException(
             status_code=403,
@@ -158,8 +190,8 @@ def ask(request: SearchRequest):
         )
 
     rewritten_query = rewrite_query(
-        request.query,
-        request.history
+        payload.query,
+        payload.history
     )
 
     summary_keywords = [
@@ -180,7 +212,7 @@ def ask(request: SearchRequest):
 
     if is_summary:
         results = get_document_chunks(
-            request.document_id
+            payload.document_id
         )
 
         retrieval_mode = "full_document"
@@ -194,7 +226,7 @@ def ask(request: SearchRequest):
     else:
         results = search_documents(
             rewritten_query,
-            request.document_id,
+            payload.document_id,
             limit=5
         )
 
@@ -206,10 +238,9 @@ def ask(request: SearchRequest):
     )
 
     return {
-        "query": request.query,
+        "query": payload.query,
         "rewritten_query": rewritten_query,
         "retrieval_mode": retrieval_mode,
         "answer": answer,
         "sources": results
     }
-
