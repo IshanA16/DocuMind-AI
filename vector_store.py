@@ -1,10 +1,23 @@
-
+import os
+from dotenv import load_dotenv
 from uuid import uuid4
 from qdrant_client import QdrantClient, models
 from embedding_engine import generate_embeddings
 from security import verify_session_token
 
-client = QdrantClient(path="./qdrant_data")
+load_dotenv()
+
+QDRANT_URL = os.getenv("QDRANT_URL")
+QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
+
+if QDRANT_URL and QDRANT_API_KEY:
+    client = QdrantClient(
+        url=QDRANT_URL,
+        api_key=QDRANT_API_KEY
+    )
+else:
+    client = QdrantClient(path="./qdrant_data")
+
 COLLECTION = "documents"
 
 if not client.collection_exists("documents"):
@@ -14,6 +27,14 @@ if not client.collection_exists("documents"):
             size=384,
             distance=models.Distance.COSINE
         )
+    )
+
+if QDRANT_URL and QDRANT_API_KEY:
+    client.create_payload_index(
+        collection_name="documents",
+        field_name="document_id",
+        field_schema="keyword",
+        wait=True
     )
 
 
